@@ -12,7 +12,13 @@ The tool supports multiple ciphersuites and is compatible with the public key pa
 
 ## Installation
 
-### Building from Source
+You can install it directly in your Cargo bin directory, so it is globally available in your PATH:
+
+```bash
+cargo install --path .
+```
+
+Alternatively, you can build from source:
 
 ```bash
 cd frost-verify
@@ -20,6 +26,12 @@ cargo build --release
 ```
 
 The binary will be available at `target/release/frost-verify`.
+
+Or you can run it directly with:
+
+```bash
+cargo run -- [OPTIONS] <COMMAND>
+```
 
 ### Dependencies
 
