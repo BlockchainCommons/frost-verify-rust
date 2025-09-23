@@ -1,6 +1,5 @@
 use clap::{Parser, Subcommand};
 use frost_core::{Ciphersuite, Signature};
-use hex;
 use rand::thread_rng;
 use serde_json;
 use std::fs;
@@ -29,7 +28,7 @@ enum Commands {
         #[arg(short = 'm', long)]
         message: String,
 
-        /// The signature file. Must contain the raw hex-encoded signature bytes.
+        /// The signature file. Must contain the raw binary signature bytes.
         #[arg(short = 's', long)]
         signature: String,
 
@@ -47,7 +46,7 @@ enum Commands {
         #[arg(short = 'm', long)]
         message: String,
 
-        /// The signature file to output. Will contain the raw hex-encoded signature bytes.
+        /// The signature file to output. Will contain the raw binary signature bytes.
         #[arg(short = 's', long)]
         signature: String,
 
@@ -71,10 +70,8 @@ fn read_message_file(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> 
 }
 
 fn read_signature_file(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let contents = fs::read_to_string(path)?;
-    let signature_hex = contents.trim();
-    let signature_bytes = hex::decode(signature_hex)?;
-    Ok(signature_bytes)
+    let contents = fs::read(path)?;
+    Ok(contents)
 }
 
 fn verify_signature<C: Ciphersuite>(
@@ -152,9 +149,9 @@ fn test_sign<C: Ciphersuite>(
     // Aggregate the signatures
     let group_signature = frost_core::aggregate(&signing_package, &signature_shares, &pubkey_package)?;
 
-    // Write the signature file as hex
-    let signature_hex = hex::encode(group_signature.serialize()?);
-    fs::write(signature_file, signature_hex)?;
+    // Write the signature file as raw bytes
+    let signature_bytes = group_signature.serialize()?;
+    fs::write(signature_file, signature_bytes)?;
 
     // Write the public key package as JSON
     let pubkey_json = serde_json::to_string_pretty(&pubkey_package)?;
@@ -274,5 +271,32 @@ fn run_test_sign(
             quiet,
         ),
         _ => Err(format!("Unsupported ciphersuite: {}", ciphersuite).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_files_are_written_and_read_as_binary() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let signature_path = temp_dir.path().join("signature.bin");
+        let public_key_path = temp_dir.path().join("public-key-package.json");
+
+        test_sign::<frost_ed25519::Ed25519Sha512>(
+            b"integration-test-message",
+            signature_path.to_str().unwrap(),
+            public_key_path.to_str().unwrap(),
+            true,
+        )?;
+
+        let signature_bytes = std::fs::read(&signature_path)?;
+        assert_eq!(signature_bytes.len(), 64, "signature must be 64 bytes");
+
+        let read_back = read_signature_file(signature_path.to_str().unwrap())?;
+        assert_eq!(signature_bytes, read_back, "read signature should match bytes on disk");
+
+        Ok(())
     }
 }
