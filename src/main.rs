@@ -98,6 +98,16 @@ fn read_signature_file(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>
     Ok(contents)
 }
 
+fn normalize_ciphersuite(ciphersuite: &str) -> &str {
+    // Normalize various ciphersuite formats to their canonical short names
+    match ciphersuite {
+        "FROST-ED25519-SHA512-v1" | "ed25519" => "ed25519",
+        "FROST-secp256k1-SHA256-TR-v1" | "secp256k1-tr" => "secp256k1-tr",
+        "FROST(Pallas, BLAKE2b-512)" | "redpallas" => "redpallas",
+        _ => ciphersuite,
+    }
+}
+
 fn read_credential_file(path: &str) -> Result<(Vec<u8>, String), Box<dyn std::error::Error>> {
     let contents = fs::read_to_string(path)?;
     let credential: CredentialFile = toml::from_str(&contents)?;
@@ -110,10 +120,11 @@ fn read_credential_file(path: &str) -> Result<(Vec<u8>, String), Box<dyn std::er
     let pubkey_bytes = hex::decode(&group.public_key_package)
         .map_err(|e| format!("Failed to decode public_key_package hex: {}", e))?;
 
-    Ok((pubkey_bytes, group.ciphersuite.clone()))
-}
+    // Normalize the ciphersuite to canonical form
+    let normalized_ciphersuite = normalize_ciphersuite(&group.ciphersuite).to_string();
 
-fn verify_signature<C: Ciphersuite>(
+    Ok((pubkey_bytes, normalized_ciphersuite))
+}fn verify_signature<C: Ciphersuite>(
     public_key_package_path: &str,
     message: &[u8],
     signature_bytes: &[u8],
@@ -297,40 +308,43 @@ fn run_verify(
     // Use provided ciphersuite or the one detected from credential
     let final_ciphersuite = ciphersuite.unwrap_or(&detected_ciphersuite);
 
+    // Normalize the ciphersuite to handle different formats
+    let normalized = normalize_ciphersuite(final_ciphersuite);
+
     // Verify based on ciphersuite
     let is_valid = if let Some(bytes) = pubkey_bytes {
         // Verify from credential file bytes
-        match final_ciphersuite {
+        match normalized {
             "ed25519" => verify_signature_from_bytes::<frost_ed25519::Ed25519Sha512>(
                 &bytes,
                 &message_bytes,
                 &signature_bytes,
             )?,
-            "secp256k1-tr" | "FROST-secp256k1-SHA256-TR-v1" => verify_signature_from_bytes::<frost_secp256k1_tr::Secp256K1Sha256TR>(
+            "secp256k1-tr" => verify_signature_from_bytes::<frost_secp256k1_tr::Secp256K1Sha256TR>(
                 &bytes,
                 &message_bytes,
                 &signature_bytes,
             )?,
             _ => {
-                return Err(format!("Unsupported ciphersuite: {}", final_ciphersuite).into());
+                return Err(format!("Unsupported ciphersuite: {} (normalized: {})", final_ciphersuite, normalized).into());
             }
         }
     } else {
         // Verify from JSON file
         let pkg_path = public_key_package.unwrap(); // Safe because we checked above
-        match final_ciphersuite {
+        match normalized {
             "ed25519" => verify_signature::<frost_ed25519::Ed25519Sha512>(
                 pkg_path,
                 &message_bytes,
                 &signature_bytes,
             )?,
-            "secp256k1-tr" | "FROST-secp256k1-SHA256-TR-v1" => verify_signature::<frost_secp256k1_tr::Secp256K1Sha256TR>(
+            "secp256k1-tr" => verify_signature::<frost_secp256k1_tr::Secp256K1Sha256TR>(
                 pkg_path,
                 &message_bytes,
                 &signature_bytes,
             )?,
             _ => {
-                return Err(format!("Unsupported ciphersuite: {}", final_ciphersuite).into());
+                return Err(format!("Unsupported ciphersuite: {} (normalized: {})", final_ciphersuite, normalized).into());
             }
         }
     };

@@ -75,8 +75,13 @@ frost-verify verify [OPTIONS] --message <MESSAGE> --signature <SIGNATURE> <--pub
 
 #### Supported Ciphersuites
 
-- `ed25519` - Ed25519 with SHA-512 (default)
-- `secp256k1-tr` - Secp256k1 with Taproot tweaking
+The tool accepts ciphersuite identifiers in multiple formats:
+
+- **Ed25519**: `ed25519` or `FROST-ED25519-SHA512-v1`
+- **Secp256k1-TR**: `secp256k1-tr` or `FROST-secp256k1-SHA256-TR-v1`
+- **RedPallas**: `redpallas` or `FROST(Pallas, BLAKE2b-512)`
+
+When using `--credential`, the ciphersuite is automatically detected from the credential file and normalized to the appropriate format.
 
 #### Exit Codes
 
