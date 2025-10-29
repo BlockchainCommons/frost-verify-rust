@@ -56,19 +56,22 @@ Commands:
 
 ### Verify Command
 
-Verify a FROST signature against a message using a public key package.
+Verify a FROST signature against a message using either a JSON public key package or a TOML credential file.
 
 ```bash
-frost-verify verify [OPTIONS] --message <MESSAGE> --signature <SIGNATURE>
+frost-verify verify [OPTIONS] --message <MESSAGE> --signature <SIGNATURE> <--public-key-package <FILE> | --credential <FILE>>
 ```
 
 #### Options
 
-- `-P, --public-key-package <FILE>` - Public key package file (JSON format) [default: public-key-package.json]
+- `-P, --public-key-package <FILE>` - Public key package file (JSON format)
+- `-C, --credential <FILE>` - Credential file (TOML format) containing group information
 - `-m, --message <FILE>` - Message file containing raw bytes to verify against (required)
-- `-s, --signature <FILE>` - Signature file containing the raw 64-byte Schnorr signature (required)
-- `-c, --ciphersuite <SUITE>` - Ciphersuite to use [default: ed25519]
+- `-s, --signature <FILE>` - Signature file containing the raw signature bytes (required)
+- `-c, --ciphersuite <SUITE>` - Ciphersuite to use (auto-detected from credential file if using `--credential`)
 - `-q, --quiet` - Quiet mode: no output, just exit codes (0=success, 1=failure)
+
+**Note:** You must provide either `--public-key-package` OR `--credential`, but not both.
 
 #### Supported Ciphersuites
 
@@ -112,7 +115,10 @@ $ xxd -p signature.bin
 
 ### Public Key Package Files
 
-Public key packages are JSON files containing the FROST group public key and verification information. They use the same format as other ZF FROST CLI tools.
+Public key packages can be provided in two formats:
+
+#### JSON Format
+JSON files containing the FROST group public key and verification information. They use the same format as other ZF FROST CLI tools.
 
 Example structure:
 ```json
@@ -128,6 +134,21 @@ Example structure:
   "verifying_key": "..."
 }
 ```
+
+#### TOML Credential Format
+TOML credential files created by the ZF FROST server/client. These contain the `public_key_package` as a hex-encoded byte array.
+
+Example structure:
+```toml
+version = 0
+
+[group.group_verifying_key_hex]
+description = "My FROST Group"
+ciphersuite = "FROST-secp256k1-SHA256-TR-v1"
+public_key_package = "00230f8ab30394cf4a8d272bacba3e27cb440000dff48e..."
+```
+
+When using credential files with `--credential`, the ciphersuite is auto-detected from the file.
 
 ## Examples
 
@@ -176,6 +197,20 @@ frost-verify verify \
   --signature signature-secp.bin \
   --public-key-package pubkey-secp.json
 ```
+
+### Verifying with Credential Files
+
+If you have a TOML credential file from the ZF FROST server/client, you can verify signatures directly:
+
+```bash
+# Verify using a credential file (ciphersuite auto-detected)
+frost-verify verify \
+  --credential alice.toml \
+  --message message.txt \
+  --signature signature.bin
+```
+
+This is particularly useful for verifying signatures from server-generated DKG shares.
 
 ### Custom File Paths
 

@@ -1,9 +1,24 @@
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand};
 use frost_core::{Ciphersuite, Signature};
 use rand::thread_rng;
+use serde::Deserialize;
 use serde_json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::process;
+
+/// Represents a FROST credential file with groups.
+#[derive(Debug, Deserialize)]
+struct CredentialFile {
+    pub group: BTreeMap<String, Group>,
+}
+
+/// A FROST group containing the public key package.
+#[derive(Debug, Deserialize)]
+struct Group {
+    pub ciphersuite: String,
+    pub public_key_package: String,
+}
 
 /// A simple signing verification tool that ingests ZF FROST config files & signatures files
 /// to verify signatures made with the ZF FROST CLI tools.
@@ -19,10 +34,19 @@ struct Args {
 #[derive(Subcommand)]
 enum Commands {
     /// Verify a FROST signature
+    #[command(group(
+        ArgGroup::new("pubkey_source")
+            .required(true)
+            .args(&["public_key_package", "credential"]),
+    ))]
     Verify {
         /// Public key package to use. Must be a file with a JSON-encoded package.
-        #[arg(short = 'P', long, default_value = "public-key-package.json")]
-        public_key_package: String,
+        #[arg(short = 'P', long)]
+        public_key_package: Option<String>,
+
+        /// Credential file to use. Must be a TOML file with a group containing public_key_package.
+        #[arg(short = 'C', long)]
+        credential: Option<String>,
 
         /// The message file to verify against. The raw message bytes will be read from this file.
         #[arg(short = 'm', long)]
@@ -32,9 +56,9 @@ enum Commands {
         #[arg(short = 's', long)]
         signature: String,
 
-        /// The ciphersuite to use for verification.
-        #[arg(short = 'c', long, default_value = "ed25519")]
-        ciphersuite: String,
+        /// The ciphersuite to use for verification. Auto-detected from credential file if --credential is used.
+        #[arg(short = 'c', long)]
+        ciphersuite: Option<String>,
 
         /// Quiet mode - no output, just exit codes (0 = success, 1 = failure)
         #[arg(short = 'q', long)]
@@ -74,6 +98,21 @@ fn read_signature_file(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>
     Ok(contents)
 }
 
+fn read_credential_file(path: &str) -> Result<(Vec<u8>, String), Box<dyn std::error::Error>> {
+    let contents = fs::read_to_string(path)?;
+    let credential: CredentialFile = toml::from_str(&contents)?;
+
+    // Get the first (and typically only) group from the credential file
+    let group = credential.group.values().next()
+        .ok_or("No group found in credential file")?;
+
+    // Decode the hex-encoded public key package
+    let pubkey_bytes = hex::decode(&group.public_key_package)
+        .map_err(|e| format!("Failed to decode public_key_package hex: {}", e))?;
+
+    Ok((pubkey_bytes, group.ciphersuite.clone()))
+}
+
 fn verify_signature<C: Ciphersuite>(
     public_key_package_path: &str,
     message: &[u8],
@@ -83,6 +122,32 @@ fn verify_signature<C: Ciphersuite>(
     let pubkey_json = fs::read_to_string(public_key_package_path)?;
     let public_key_package: frost_core::keys::PublicKeyPackage<C> =
         serde_json::from_str(&pubkey_json)?;
+
+    // Deserialize the signature
+    let signature = match Signature::<C>::deserialize(signature_bytes) {
+        Ok(sig) => sig,
+        Err(e) => {
+            return Err(format!("Failed to deserialize signature: {}", e).into());
+        }
+    };
+
+    // Perform verification
+    let verification_result = public_key_package
+        .verifying_key()
+        .verify(message, &signature);
+
+    Ok(verification_result.is_ok())
+}
+
+fn verify_signature_from_bytes<C: Ciphersuite>(
+    public_key_package_bytes: &[u8],
+    message: &[u8],
+    signature_bytes: &[u8],
+) -> Result<bool, Box<dyn std::error::Error>> {
+    // Deserialize the public key package from bytes using postcard
+    // (frost-client uses postcard serialization for TOML credential files)
+    let public_key_package = postcard::from_bytes::<frost_core::keys::PublicKeyPackage<C>>(public_key_package_bytes)
+        .map_err(|e| format!("Failed to deserialize public_key_package: {}", e))?;
 
     // Deserialize the signature
     let signature = match Signature::<C>::deserialize(signature_bytes) {
@@ -173,11 +238,12 @@ fn main() {
     let result = match &args.command {
         Commands::Verify {
             public_key_package,
+            credential,
             message,
             signature,
             ciphersuite,
             quiet,
-        } => run_verify(public_key_package, message, signature, ciphersuite, *quiet),
+        } => run_verify(public_key_package.as_deref(), credential.as_deref(), message, signature, ciphersuite.as_deref(), *quiet),
         Commands::TestSign {
             message,
             signature,
@@ -202,10 +268,11 @@ fn main() {
 }
 
 fn run_verify(
-    public_key_package: &str,
+    public_key_package: Option<&str>,
+    credential: Option<&str>,
     message: &str,
     signature: &str,
-    ciphersuite: &str,
+    ciphersuite: Option<&str>,
     quiet: bool,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     // Read the message
@@ -214,20 +281,57 @@ fn run_verify(
     // Read the signature
     let signature_bytes = read_signature_file(signature)?;
 
+    // Determine the source of the public key package and ciphersuite
+    let (pubkey_bytes, detected_ciphersuite) = if let Some(cred_path) = credential {
+        // Read from credential file
+        let (bytes, cs) = read_credential_file(cred_path)?;
+        (Some(bytes), cs)
+    } else if public_key_package.is_some() {
+        // Use JSON file - we'll read it in the verify_signature function
+        // For now, use the provided ciphersuite or default
+        (None, ciphersuite.unwrap_or("ed25519").to_string())
+    } else {
+        return Err("Either --public-key-package or --credential must be provided".into());
+    };
+
+    // Use provided ciphersuite or the one detected from credential
+    let final_ciphersuite = ciphersuite.unwrap_or(&detected_ciphersuite);
+
     // Verify based on ciphersuite
-    let is_valid = match ciphersuite {
-        "ed25519" => verify_signature::<frost_ed25519::Ed25519Sha512>(
-            public_key_package,
-            &message_bytes,
-            &signature_bytes,
-        )?,
-        "secp256k1-tr" => verify_signature::<frost_secp256k1_tr::Secp256K1Sha256TR>(
-            public_key_package,
-            &message_bytes,
-            &signature_bytes,
-        )?,
-        _ => {
-            return Err(format!("Unsupported ciphersuite: {}", ciphersuite).into());
+    let is_valid = if let Some(bytes) = pubkey_bytes {
+        // Verify from credential file bytes
+        match final_ciphersuite {
+            "ed25519" => verify_signature_from_bytes::<frost_ed25519::Ed25519Sha512>(
+                &bytes,
+                &message_bytes,
+                &signature_bytes,
+            )?,
+            "secp256k1-tr" | "FROST-secp256k1-SHA256-TR-v1" => verify_signature_from_bytes::<frost_secp256k1_tr::Secp256K1Sha256TR>(
+                &bytes,
+                &message_bytes,
+                &signature_bytes,
+            )?,
+            _ => {
+                return Err(format!("Unsupported ciphersuite: {}", final_ciphersuite).into());
+            }
+        }
+    } else {
+        // Verify from JSON file
+        let pkg_path = public_key_package.unwrap(); // Safe because we checked above
+        match final_ciphersuite {
+            "ed25519" => verify_signature::<frost_ed25519::Ed25519Sha512>(
+                pkg_path,
+                &message_bytes,
+                &signature_bytes,
+            )?,
+            "secp256k1-tr" | "FROST-secp256k1-SHA256-TR-v1" => verify_signature::<frost_secp256k1_tr::Secp256K1Sha256TR>(
+                pkg_path,
+                &message_bytes,
+                &signature_bytes,
+            )?,
+            _ => {
+                return Err(format!("Unsupported ciphersuite: {}", final_ciphersuite).into());
+            }
         }
     };
 
@@ -297,6 +401,83 @@ mod tests {
         let read_back = read_signature_file(signature_path.to_str().unwrap())?;
         assert_eq!(signature_bytes, read_back, "read signature should match bytes on disk");
 
+        Ok(())
+    }
+
+    #[test]
+    fn credential_file_verification_works() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let message_path = temp_dir.path().join("message.txt");
+        let signature_path = temp_dir.path().join("signature.bin");
+        let credential_path = temp_dir.path().join("credential.toml");
+
+        let message = b"Test message for credential verification";
+        fs::write(&message_path, message)?;
+
+        // Generate a test signature using secp256k1-tr
+        let mut rng = rand::thread_rng();
+        let (shares, pubkey_package) = frost_core::keys::generate_with_dealer(
+            2, 2,
+            frost_core::keys::IdentifierList::<frost_secp256k1_tr::Secp256K1Sha256TR>::Default,
+            &mut rng,
+        )?;
+
+        // Create key packages and sign
+        let key_packages: std::collections::BTreeMap<_, _> = shares
+            .iter()
+            .map(|(id, share)| (*id, frost_core::keys::KeyPackage::try_from(share.clone()).unwrap()))
+            .collect();
+
+        let mut nonces_map = std::collections::BTreeMap::new();
+        let mut commitments_map = std::collections::BTreeMap::new();
+
+        for (id, kp) in &key_packages {
+            let (nonces, commitments) = frost_core::round1::commit(kp.signing_share(), &mut rng);
+            nonces_map.insert(*id, nonces);
+            commitments_map.insert(*id, commitments);
+        }
+
+        let signing_package = frost_core::SigningPackage::new(commitments_map, message);
+
+        let mut signature_shares = std::collections::BTreeMap::new();
+        for (id, kp) in &key_packages {
+            let nonces = &nonces_map[id];
+            let sig_share = frost_core::round2::sign(&signing_package, nonces, kp)?;
+            signature_shares.insert(*id, sig_share);
+        }
+
+        let group_signature = frost_core::aggregate(&signing_package, &signature_shares, &pubkey_package)?;
+        fs::write(&signature_path, group_signature.serialize()?)?;
+
+        // Serialize the public key package using postcard (as frost-client does)
+        let pubkey_bytes = postcard::to_allocvec(&pubkey_package)?;
+        let pubkey_hex = hex::encode(&pubkey_bytes);
+
+        // Create a TOML credential file
+        let toml_content = format!(
+            r#"version = 0
+
+[group.test_group]
+description = "Test Group"
+ciphersuite = "FROST-secp256k1-SHA256-TR-v1"
+public_key_package = "{}"
+"#,
+            pubkey_hex
+        );
+
+        fs::write(&credential_path, toml_content)?;
+
+        // Now test verification using the credential file
+        let result = run_verify(
+            None, // no JSON public key package
+            Some(credential_path.to_str().unwrap()),
+            message_path.to_str().unwrap(),
+            signature_path.to_str().unwrap(),
+            None, // ciphersuite auto-detected from credential
+            true, // quiet
+        );
+
+        assert!(result.is_ok(), "Verification should succeed");
         Ok(())
     }
 }

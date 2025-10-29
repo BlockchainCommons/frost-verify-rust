@@ -1,6 +1,6 @@
 [package]
 name = "frost-verify"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -12,6 +12,9 @@ frost-core = "2.0.0"
 frost-ed25519 = "2.0.0"
 frost-secp256k1-tr = "2.1.0"
 rand = "0.8"
+toml = "0.8.19"
+hex = "0.4.3"
+postcard = "1.1.1"
 
 [dev-dependencies]
 tempfile = "3.10"
